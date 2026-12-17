@@ -558,6 +558,19 @@ table table {
     <p>These sections identify the GA4 Analytics changes as well as the change-history associated with the EC Analytics plugin, on which it's based.</p>
     <h3>GA4 Analytics Version History</h3>
     <ul>
+        <li>v2.0.3, unreleased (technoproptyltd)<ul>
+            <li>BUGFIX: Monetary values (<code>value</code>, <code>price</code>, <code>shipping</code> and <code>tax</code>) are now sent as numbers rather than strings (e.g. <code>85</code> instead of <code>"85.00"</code>). GA4 records string values as text parameters, so purchase revenue and item revenue were not being reported.</li>
+            <li>BUGFIX: Product prices are now reported consistently according to the store's <em>Display Prices with Tax</em> setting. Previously, <code>view_item</code> and listing prices included tax while cart, checkout and purchase item prices excluded it.</li>
+            <li>BUGFIX: Item names for cart, checkout and purchase events are now taken from the product's database name. Text that other plugins add to the order's product name (for example the &quot;In Stock&quot; label of <em>Products' Options' Stock Manager</em>) no longer creates duplicate product names in the GA4 reports.</li>
+            <li>Item quantities are now sent as numbers.</li>
+            <li>NEW: One-Page Checkout (OPC) support. When OPC is in use, the standard checkout pages are never displayed, so <code>begin_checkout</code>, <code>add_shipping_info</code> and <code>add_payment_info</code> were never sent.<ul>
+                <li><code>begin_checkout</code> is sent on the <code>checkout_one</code> page, once per cart contents (page refreshes don't repeat it).</li>
+                <li><code>add_shipping_info</code> and <code>add_payment_info</code> are recorded on the <code>checkout_one_confirmation</code> page and output on the next page displayed (normally <code>checkout_success</code>, just before the <code>purchase</code> event), since that confirmation page is usually auto-submitted.</li>
+            </ul></li>
+            <li>The following files were changed:<ol>
+                <li>catalog/includes/classes/observers/ga4AnalyticsObserver.php</li>
+            </ol></li>
+        </ul></li>
         <li>v2.0.2, 2025-08-23 (lat9)<ul>
             <li>BUGFIX: Correct debug-log when missing a product's name.</li>
             <li>BUGFIX: Call-back to parent class methods on plugin install/upgrade/uninstall.</li>
