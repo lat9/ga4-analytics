@@ -3,7 +3,7 @@
 // Part of the "GA4 Analytics" plugin, created by lat9 (https://vinosdefrutastropicales.com)
 // Copyright (c) 2022-2025, Vinos de Frutas Tropicales.
 //
-// Last updated: v2.0.2
+// Last updated: v2.0.3
 //
 // Based on:
 /**
@@ -197,6 +197,15 @@ class ga4AnalyticsObserver extends base
                 //    main_template_vars.php has set $tpl_page_body to indicate that the product's
                 //    not found.
                 //
+                // -----
+                // v2.0.3: Events gathered on the One-Page Checkout's confirmation page are held in
+                // the session and output on the next page rendered (normally checkout_success), since
+                // that confirmation page is usually auto-submitted before its events can be sent.
+                //
+                $defer_event_output = false;
+                $opc_checkout_page = defined('FILENAME_CHECKOUT_ONE') ? FILENAME_CHECKOUT_ONE : 'checkout_one';
+                $opc_confirmation_page = defined('FILENAME_CHECKOUT_ONE_CONFIRMATION') ? FILENAME_CHECKOUT_ONE_CONFIRMATION : 'checkout_one_confirmation';
+
                 $product_info_page = false;
                 if (!empty($_GET['products_id'])) {
                     global $tpl_page_body;
@@ -316,6 +325,64 @@ class ga4AnalyticsObserver extends base
                             break;
 
                         // -----
+                        // v2.0.3: One-Page Checkout (OPC) support.  When OPC is enabled, the standard
+                        // checkout_shipping/checkout_payment/checkout_confirmation pages are never
+                        // displayed, so the begin_checkout, add_shipping_info and add_payment_info
+                        // events were never fired.
+                        //
+                        // The begin_checkout event is fired once for the cart's current contents (the
+                        // OPC page might be refreshed multiple times during a checkout).
+                        //
+                        case $opc_checkout_page:
+                            $cart_id = (string)($_SESSION['cartID'] ?? '');
+                            if (($_SESSION['ga4_opc_begin_checkout'] ?? null) === $cart_id) {
+                                break;
+                            }
+                            $_SESSION['ga4_opc_begin_checkout'] = $cart_id;
+                            $_SESSION['ga4_analytics'][] = [
+                                'event' => 'begin_checkout',
+                                'parameters' => $this->getCheckoutParameters(true),
+                            ];
+                            break;
+
+                        // -----
+                        // On OPC's confirmation page, the customer has chosen both the shipping and
+                        // payment methods.  Record both events (once per cart) and defer their output
+                        // to the next page rendered.
+                        //
+                        case $opc_confirmation_page:
+                            global $order;
+
+                            $defer_event_output = true;
+                            if (!isset($order) || !is_object($order)) {
+                                break;
+                            }
+                            $cart_id = (string)($_SESSION['cartID'] ?? '');
+                            if (($_SESSION['ga4_opc_confirmation'] ?? null) === $cart_id) {
+                                break;
+                            }
+                            $_SESSION['ga4_opc_confirmation'] = $cart_id;
+
+                            $checkout_parameters = $this->getCheckoutParameters();
+                            if (!empty($order->info['shipping_method'])) {
+                                $shipping_parameters = $checkout_parameters;
+                                $shipping_parameters['shipping_tier'] = $order->info['shipping_method'];
+                                $_SESSION['ga4_analytics'][] = [
+                                    'event' => 'add_shipping_info',
+                                    'parameters' => $shipping_parameters,
+                                ];
+                            }
+                            if (!empty($_SESSION['payment'])) {
+                                $payment_parameters = $checkout_parameters;
+                                $payment_parameters['payment_type'] = $_SESSION['payment'];
+                                $_SESSION['ga4_analytics'][] = [
+                                    'event' => 'add_payment_info',
+                                    'parameters' => $payment_parameters,
+                                ];
+                            }
+                            break;
+
+                        // -----
                         // The 'specials' page has always been (er) special.  It's got no real
                         // notifiers of its own to grab onto, so wait until the footer's being
                         // rendered to gather its listing elements.
@@ -411,6 +478,13 @@ class ga4AnalyticsObserver extends base
                         default:
                             break;
                     }
+                }
+
+                // -----
+                // v2.0.3: Leave any deferred events in the session, to be output on the next page.
+                //
+                if ($defer_event_output === true) {
+                    break;
                 }
 
                 $ga4_measurement_type = ($this->isGtmAnalytics === true) ? 'GTM' : 'GA4';
@@ -628,6 +702,7 @@ class ga4AnalyticsObserver extends base
                     'event' => 'purchase',
                     'parameters' => $parameters,
                 ];
+                unset($_SESSION['ga4_opc_begin_checkout'], $_SESSION['ga4_opc_confirmation']);
                 break;
 
             case 'NOTIFY_HEADER_END_ADVANCED_SEARCH_RESULTS':
@@ -688,9 +763,50 @@ class ga4AnalyticsObserver extends base
         return $cart_products;
     }
 
+    // -----
+    // v2.0.3: Return a number (float), rounded to the currency's decimal places, rather than
+    // a string.  GA4 treats only numeric 'value', 'price', 'shipping' and 'tax' parameters as
+    // monetary amounts; the previously-returned string (e.g. "85.00") was recorded as a text
+    // parameter, so purchase revenue and item revenue weren't reported.
+    //
     public function formatCurrency($value)
     {
-        return number_format((float)$value, $this->currency_decimal_places, '.', '');
+        return round((float)$value, (int)$this->currency_decimal_places);
+    }
+
+    // -----
+    // v2.0.3: Quantities are sent as numbers; whole quantities as integers.
+    //
+    protected function formatQuantity($quantity)
+    {
+        $quantity = (float)$quantity;
+        return ($quantity == floor($quantity)) ? (int)$quantity : $quantity;
+    }
+
+    // -----
+    // v2.0.3: Product prices are reported consistently, using the store's "Display Prices with Tax"
+    // setting (zen_add_tax only adds the tax when that setting is 'true').  Previously, the 'view_item'
+    // and listing prices included tax while the cart and order items' prices did not.
+    //
+    protected function getCartItemDisplayPrice(array $cart_item)
+    {
+        $tax_rate = isset($cart_item['tax_class_id']) ? zen_get_tax_rate($cart_item['tax_class_id']) : 0;
+        return zen_add_tax($cart_item['final_price'], $tax_rate);
+    }
+
+    // -----
+    // v2.0.3: Use the product's name from the database, falling back to the supplied name.  The
+    // name supplied in the order or cart can include text added by other plugins (e.g. the
+    // "In Stock" label added by Products' Options' Stock Manager), which split one product into
+    // several names in the GA4 reports.
+    //
+    protected function getProductName($products_id, $fallback_name)
+    {
+        $name = zen_get_products_name((int)$products_id, (int)$_SESSION['languages_id']);
+        if (empty($name)) {
+            $name = (string)$fallback_name;
+        }
+        return trim(zen_clean_html($name));
     }
 
     protected function getItemCategories($products_id, $cPath_array = null)
@@ -875,7 +991,7 @@ class ga4AnalyticsObserver extends base
             'currency' => $_SESSION['currency'],
             'items' => $this->getItemsInOrder(),
         ];
-        $checkout_value = ($use_cart_total === false) ? $order->info['total'] : $_SESSION['cart']->show_total();
+        $checkout_value = ($use_cart_total === false && isset($order->info['total'])) ? $order->info['total'] : $_SESSION['cart']->show_total();
         $checkout_parameters['value'] = $this->formatCurrency($checkout_value);
         if (isset($_SESSION['cc_id'])) {
             $coupon = $db->Execute(
@@ -899,13 +1015,22 @@ class ga4AnalyticsObserver extends base
     {
         global $order;
 
+        // -----
+        // v2.0.3: If there's no order object (e.g. on a template that doesn't create one), fall
+        // back to the cart's contents.
+        //
+        if (!isset($order) || !is_object($order) || empty($order->products)) {
+            $cart_items = $this->getItemsInCart(false, true);
+            return ($cart_items === false) ? [] : $cart_items;
+        }
+
         $items = [];
         foreach ($order->products as $product) {
             $item = [
-                'item_name' => zen_clean_html($product['name']),
+                'item_name' => $this->getProductName($product['id'], $product['name']),
                 'currency' => $_SESSION['currency'],
-                'quantity' => $product['qty'],
-                'price' => $this->formatCurrency($product['final_price']),
+                'quantity' => $this->formatQuantity($product['qty']),
+                'price' => $this->formatCurrency(zen_add_tax($product['final_price'], $product['tax'] ?? 0)),
             ];
 
             $item = array_merge($item, $this->getItemIdAndModel($product['id'], $product['model']));
@@ -937,9 +1062,12 @@ class ga4AnalyticsObserver extends base
     protected function getItemCurrentCartFinalPrice($uprid)
     {
         $final_price = 0;
+        if (!is_array($this->currentCart)) {
+            return $final_price;
+        }
         foreach ($this->currentCart as $cart_item) {
             if ($cart_item['id'] === $uprid) {
-                $final_price = $cart_item['final_price'];
+                $final_price = $this->getCartItemDisplayPrice($cart_item);     //- v2.0.3, consistent tax handling
                 break;
             }
         }
@@ -1010,10 +1138,10 @@ class ga4AnalyticsObserver extends base
     protected function createItemFromCartItem($cart_item)
     {
         $item = [
-            'item_name' => zen_clean_html($cart_item['name']),
+            'item_name' => $this->getProductName($cart_item['id'], $cart_item['name']),
             'currency' => $_SESSION['currency'],
-            'quantity' => $cart_item['quantity'],
-            'price' => $this->formatCurrency($cart_item['final_price']),
+            'quantity' => $this->formatQuantity($cart_item['quantity']),
+            'price' => $this->formatCurrency($this->getCartItemDisplayPrice($cart_item)),
         ];
 
         $item = array_merge($item, $this->getItemIdAndModel($cart_item['id'], $cart_item['model']));
